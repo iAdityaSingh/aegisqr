@@ -20,27 +20,32 @@ jobs:
         run: |
           PGPASSWORD=ownpw psql -h localhost -U postgres -d aegis_test -v ON_ERROR_STOP=1 -f db/schema.sql -f db/seed.sql \
             -c "ALTER ROLE aegis_app PASSWORD 'apppw'"
-      - name: Unit + database + workflow-simulation tests
+      - name: Unit + database + workflow-simulation + dashboard tests
         env:
           TEST_DATABASE_URL: postgres://postgres:ownpw@localhost/aegis_test
           TEST_APP_DATABASE_URL: postgres://aegis_app:apppw@localhost/aegis_test
         run: npm test
       - name: Generated workflows are up to date
         run: npm run build:workflows && git diff --exit-code workflows/ || (echo "Run npm run build:workflows and commit" && exit 1)
+
+  # Scanners are run directly from their official container images instead of through third-party
+  # GitHub Actions: fewer moving parts and nothing extra to trust or keep updated.
   secrets-and-deps:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: gitleaks/gitleaks-action@v2
-        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Secret scan (gitleaks) - looks for keys, tokens and passwords in the files
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --no-git --source /repo --redact --verbose
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm ci && npm audit --audit-level=high
+      - run: npm ci
+      - name: Dependency audit (fails on high or critical known vulnerabilities)
+        run: npm audit --audit-level=high
+
   config-scan:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Trivy misconfiguration scan (docker-compose)
-        uses: aquasecurity/trivy-action@0.28.0
-        with: { scan-type: config, scan-ref: ., severity: "HIGH,CRITICAL", exit-code: "0" }
+      - name: Configuration scan (Trivy) - reports risky settings in docker-compose and friends
+        # Report-only for now (exit code 0): read the output, fix what is real, then switch to 1 to enforce.
+        run: docker run --rm -v "$PWD:/src" aquasec/trivy:latest config --severity HIGH,CRITICAL --exit-code 0 /src
